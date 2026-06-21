@@ -1,0 +1,786 @@
+const CACHE_TTL_MS = 1000 * 60; // 1 minute
+
+// 基于pysnowball API结构实现的JavaScript客户端
+class XueqiuAPIClient {
+  constructor(token) {
+    this.token = token;
+    this.baseURL = 'https://stock.xueqiu.com/v5';
+    this.cache = new Map();
+  }
+
+  // 构建认证请求头
+  getAuthHeaders() {
+    const headers = {
+      'Accept': 'application/json, text/plain, */*',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      'Cache-Control': 'no-cache',
+      'Pragma': 'no-cache',
+      'Referer': 'https://xueqiu.com/',
+      'Sec-Ch-Ua': '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+      'Sec-Ch-Ua-Mobile': '?0',
+      'Sec-Ch-Ua-Platform': '"macOS"',
+      'Sec-Fetch-Dest': 'empty',
+      'Sec-Fetch-Mode': 'cors',
+      'Sec-Fetch-Site': 'same-site',
+      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+    };
+
+    if (this.token) {
+      headers['Cookie'] = this.buildCookieString();
+    }
+
+    return headers;
+  }
+
+  // 构建Cookie字符串
+  buildCookieString() {
+    const parts = [];
+    if (this.token.xq_a_token) parts.push(`xq_a_token=${this.token.xq_a_token}`);
+    if (this.token.xq_r_token) parts.push(`xq_r_token=${this.token.xq_r_token}`);
+    if (this.token.device_id) parts.push(`device_id=${this.token.device_id}`);
+    return parts.join('; ');
+  }
+
+  // 通用API请求方法
+  async apiRequest(endpoint, params = {}) {
+    const url = new URL(endpoint, this.baseURL);
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+    });
+
+    console.log('雪球API请求:', url.toString());
+
+    try {
+      const response = await fetch(url.toString(), {
+        headers: this.getAuthHeaders(),
+        credentials: 'include'
+      });
+
+      if (response.status === 401) {
+        throw new Error('Token expired - please refresh login');
+      }
+      if (response.status === 429) {
+        throw new Error('Rate limited - please wait and retry');
+      }
+      if (!response.ok) {
+        const text = await response.text();
+        console.error('雪球API错误详情:', text);
+        throw new Error(`Xueqiu API error: ${response.status} ${text}`);
+      }
+
+      return await response.json();
+    } catch (error) {
+      console.error(`雪球API调用失败 for ${endpoint}:`, error);
+      throw error;
+    }
+  }
+
+  // 实时行情 (无需token)
+  async getRealtimeQuote(symbol) {
+    return this.apiRequest('/stock/realtime/quotec.json', { symbol });
+  }
+
+  // 详细行情 (需要token)
+  async getQuoteDetail(symbol) {
+    return this.apiRequest('/stock/quote.json', { symbol, extend: 'detail' });
+  }
+
+  // 财务指标
+  async getFinancialIndicator(symbol, count = 5) {
+    return this.apiRequest('/stock/finance/cn/indicator.json', {
+      symbol,
+      type: 'all',
+      is_detail: true,
+      count
+    });
+  }
+
+  // 现金流
+  async getCashFlow(symbol, count = 5) {
+    return this.apiRequest('/stock/finance/cn/cash_flow.json', {
+      symbol,
+      type: 'all',
+      is_detail: true,
+      count
+    });
+  }
+
+  // 资产负债表
+  async getBalance(symbol, count = 5) {
+    return this.apiRequest('/stock/finance/cn/balance.json', {
+      symbol,
+      type: 'all',
+      is_detail: true,
+      count
+    });
+  }
+
+  // 利润表
+  async getIncome(symbol, count = 5) {
+    return this.apiRequest('/stock/finance/cn/income.json', {
+      symbol,
+      type: 'all',
+      is_detail: true,
+      count
+    });
+  }
+
+  // 股东信息
+  async getShareholders(symbol) {
+    return this.apiRequest('/stock/f10/cn/skholder.json', { symbol });
+  }
+
+  // 分红历史
+  async getBonusHistory(symbol) {
+    return this.apiRequest('/stock/f10/cn/bonus.json', { symbol, page: 1, size: 5 });
+  }
+
+  // 行业对比
+  async getIndustryCompare(symbol) {
+    return this.apiRequest('/stock/f10/cn/industry/compare.json', { symbol, type: 'single' });
+  }
+
+  // 资金流向
+  async getCapitalFlow(symbol) {
+    return this.apiRequest('/stock/capital/flow.json', { symbol });
+  }
+
+  // 获取完整分析数据包
+  async getAnalysisData(symbol) {
+    console.log(`开始获取 ${symbol} 的完整分析数据`);
+
+    const results = await Promise.allSettled([
+      this.getRealtimeQuote(symbol),      // 实时行情 (公开)
+      this.getQuoteDetail(symbol),         // 详细行情 (需token)
+      this.getFinancialIndicator(symbol),  // 财务指标 (需token)
+      this.getShareholders(symbol),        // 股东信息 (需token)
+      this.getBonusHistory(symbol),        // 分红历史 (需token)
+      this.getIndustryCompare(symbol),     // 行业对比 (需token)
+      this.getCapitalFlow(symbol)          // 资金流向 (需token)
+    ]);
+
+    return {
+      realtime: results[0].status === 'fulfilled' ? results[0].value : null,
+      detail: results[1].status === 'fulfilled' ? results[1].value : null,
+      financial: results[2].status === 'fulfilled' ? results[2].value : null,
+      shareholders: results[3].status === 'fulfilled' ? results[3].value : null,
+      bonus: results[4].status === 'fulfilled' ? results[4].value : null,
+      industry: results[5].status === 'fulfilled' ? results[5].value : null,
+      capitalFlow: results[6].status === 'fulfilled' ? results[6].value : null
+    };
+  }
+}
+
+// 安全访问函数
+function safeGet(obj, path, fallback = 'N/A') {
+  try {
+    return path.split('.').reduce((current, key) => current?.[key], obj) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+async function getXueqiuTokensFromCookies() {
+  try {
+    console.log("🔍 开始获取雪球 cookies...");
+    const cookies = await chrome.cookies.getAll({ domain: "xueqiu.com" });
+    console.log(`📊 找到 ${cookies.length} 个雪球 cookies`);
+
+    const tokens = {};
+    const xueqiuCookies = cookies.filter(c => c.domain.includes('xueqiu.com'));
+
+    console.log("🍪 雪球相关 cookies 列表:");
+    xueqiuCookies.forEach(cookie => {
+      const valuePreview = cookie.value ? cookie.value.substring(0, 20) + '...' : '空';
+      console.log(`  - ${cookie.name}: ${valuePreview}`);
+    });
+
+    // 尝试多种可能的token名称
+    const tokenNames = ['xq_a_token', 'xq_r_token', 'device_id', 'xq_token', 'token', 'access_token'];
+
+    for (const cookie of xueqiuCookies) {
+      if (tokenNames.includes(cookie.name)) {
+        tokens[cookie.name] = cookie.value;
+        console.log(`✅ 获取到 ${cookie.name}`);
+      }
+    }
+
+    // 特别检查是否有其他可能的token字段
+    const otherTokens = xueqiuCookies.filter(c =>
+      c.name.includes('token') ||
+      c.name.includes('auth') ||
+      c.name.includes('session') ||
+      (c.value && c.value.length > 50) // 长字符串可能是token
+    );
+
+    if (otherTokens.length > 0) {
+      console.log("🔍 发现其他可能的token字段:");
+      otherTokens.forEach(cookie => {
+        if (!tokenNames.includes(cookie.name)) {
+          console.log(`  - ${cookie.name}: ${cookie.value.substring(0, 30)}...`);
+        }
+      });
+    }
+
+    console.log("📋 最终获取的 tokens:", Object.keys(tokens));
+
+    return tokens;
+  } catch (error) {
+    console.error("❌ 获取雪球 token 失败:", error);
+    return {};
+  }
+}
+
+async function getConfig() {
+  return new Promise(async (resolve) => {
+    chrome.storage.sync.get(
+      {
+        xq_a_token: "",
+        xq_r_token: "",
+        device_id: "",
+        openai_api_key: "",
+        api_base_url: "https://api.deepseek.com/v1",
+        prefer_model: "deepseek-reasoner",
+        cacheTtlMs: CACHE_TTL_MS,
+        autoFetchTokens: true,
+      },
+      async (items) => {
+        // 如果启用了自动获取且某些 token 为空，尝试从 cookies 获取
+        if (items.autoFetchTokens) {
+          console.log("启用自动获取 token，检查 cookies...");
+          const cookieTokens = await getXueqiuTokensFromCookies();
+
+          if (!items.xq_a_token && cookieTokens.xq_a_token) {
+            items.xq_a_token = cookieTokens.xq_a_token;
+            console.log("使用 cookies 中的 xq_a_token");
+          }
+          if (!items.xq_r_token && cookieTokens.xq_r_token) {
+            items.xq_r_token = cookieTokens.xq_r_token;
+            console.log("使用 cookies 中的 xq_r_token");
+          }
+          if (!items.device_id && cookieTokens.device_id) {
+            items.device_id = cookieTokens.device_id;
+            console.log("使用 cookies 中的 device_id");
+          }
+        }
+
+        console.log("最终配置:", {
+          has_xq_a_token: !!items.xq_a_token,
+          has_xq_r_token: !!items.xq_r_token,
+          has_device_id: !!items.device_id,
+          has_openai_key: !!items.openai_api_key
+        });
+
+        resolve(items);
+      }
+    );
+  });
+}
+
+function cacheKeyForSymbol(symbol) {
+  return `stockAnalysis_${symbol}`;
+}
+
+async function readCache(symbol) {
+  const key = cacheKeyForSymbol(symbol);
+  return new Promise((resolve) => {
+    chrome.storage.local.get([key], (items) => {
+      const entry = items[key];
+      if (!entry) return resolve(null);
+      const now = Date.now();
+      if (now - entry.ts > (entry.ttl ?? CACHE_TTL_MS)) return resolve(null);
+      resolve(entry.value);
+    });
+  });
+}
+
+async function writeCache(symbol, value, ttlMs) {
+  const key = cacheKeyForSymbol(symbol);
+  const payload = {
+    ts: Date.now(),
+    ttl: ttlMs ?? CACHE_TTL_MS,
+    value,
+  };
+  return new Promise((resolve) => {
+    chrome.storage.local.set({ [key]: payload }, () => {
+      resolve();
+    });
+  });
+}
+
+function buildXueqiuCookie(config) {
+  const parts = [];
+  if (config.xq_a_token) parts.push(`xq_a_token=${config.xq_a_token}`);
+  if (config.xq_r_token) parts.push(`xq_r_token=${config.xq_r_token}`);
+  if (config.device_id) parts.push(`device_id=${config.device_id}`);
+  return parts.join("; ");
+}
+
+async function getXueqiuTokensFromCookies() {
+  try {
+    console.log("🔍 开始获取雪球 cookies...");
+    const cookies = await chrome.cookies.getAll({ domain: "xueqiu.com" });
+    console.log(`📊 找到 ${cookies.length} 个雪球 cookies`);
+
+    const tokens = {};
+    const xueqiuCookies = cookies.filter(c => c.domain.includes('xueqiu.com'));
+
+    console.log("🍪 雪球相关 cookies 列表:");
+    xueqiuCookies.forEach(cookie => {
+      const valuePreview = cookie.value ? cookie.value.substring(0, 20) + '...' : '空';
+      console.log(`  - ${cookie.name}: ${valuePreview}`);
+    });
+
+    // 尝试多种可能的token名称
+    const tokenNames = ['xq_a_token', 'xq_r_token', 'device_id', 'xq_token', 'token', 'access_token'];
+
+    for (const cookie of xueqiuCookies) {
+      if (tokenNames.includes(cookie.name)) {
+        tokens[cookie.name] = cookie.value;
+        console.log(`✅ 获取到 ${cookie.name}`);
+      }
+    }
+
+    // 特别检查是否有其他可能的token字段
+    const otherTokens = xueqiuCookies.filter(c =>
+      c.name.includes('token') ||
+      c.name.includes('auth') ||
+      c.name.includes('session') ||
+      (c.value && c.value.length > 50) // 长字符串可能是token
+    );
+
+    if (otherTokens.length > 0) {
+      console.log("🔍 发现其他可能的token字段:");
+      otherTokens.forEach(cookie => {
+        if (!tokenNames.includes(cookie.name)) {
+          console.log(`  - ${cookie.name}: ${cookie.value.substring(0, 30)}...`);
+        }
+      });
+    }
+
+    console.log("📋 最终获取的 tokens:", Object.keys(tokens));
+
+    return tokens;
+  } catch (error) {
+    console.error("❌ 获取雪球 token 失败:", error);
+    return {};
+  }
+}
+
+async function getConfig() {
+  return new Promise(async (resolve) => {
+    chrome.storage.sync.get(
+      {
+        xq_a_token: "",
+        xq_r_token: "",
+        device_id: "",
+        openai_api_key: "",
+        api_base_url: "https://api.deepseek.com/v1",
+        prefer_model: "deepseek-reasoner",
+        cacheTtlMs: CACHE_TTL_MS,
+        autoFetchTokens: true,
+      },
+      async (items) => {
+        // 如果启用了自动获取且某些 token 为空，尝试从 cookies 获取
+        if (items.autoFetchTokens) {
+          console.log("启用自动获取 token，检查 cookies...");
+          const cookieTokens = await getXueqiuTokensFromCookies();
+
+          if (!items.xq_a_token && cookieTokens.xq_a_token) {
+            items.xq_a_token = cookieTokens.xq_a_token;
+            console.log("使用 cookies 中的 xq_a_token");
+          }
+          if (!items.xq_r_token && cookieTokens.xq_r_token) {
+            items.xq_r_token = cookieTokens.xq_r_token;
+            console.log("使用 cookies 中的 xq_r_token");
+          }
+          if (!items.device_id && cookieTokens.device_id) {
+            items.device_id = cookieTokens.device_id;
+            console.log("使用 cookies 中的 device_id");
+          }
+        }
+
+        console.log("最终配置:", {
+          has_xq_a_token: !!items.xq_a_token,
+          has_xq_r_token: !!items.xq_r_token,
+          has_device_id: !!items.device_id,
+          has_openai_key: !!items.openai_api_key
+        });
+
+        resolve(items);
+      }
+    );
+  });
+}
+
+function cacheKeyForSymbol(symbol) {
+  return `stockAnalysis_${symbol}`;
+}
+
+async function readCache(symbol) {
+  const key = cacheKeyForSymbol(symbol);
+  return new Promise((resolve) => {
+    chrome.storage.local.get([key], (items) => {
+      const entry = items[key];
+      if (!entry) return resolve(null);
+      const now = Date.now();
+      if (now - entry.ts > (entry.ttl ?? CACHE_TTL_MS)) return resolve(null);
+      resolve(entry.value);
+    });
+  });
+}
+
+async function writeCache(symbol, value, ttlMs) {
+  const key = cacheKeyForSymbol(symbol);
+  const payload = {
+    ts: Date.now(),
+    ttl: ttlMs ?? CACHE_TTL_MS,
+    value,
+  };
+  return new Promise((resolve) => {
+    chrome.storage.local.set({ [key]: payload }, () => {
+      resolve();
+    });
+  });
+}
+
+function buildXueqiuCookie(config) {
+  const parts = [];
+  if (config.xq_a_token) parts.push(`xq_a_token=${config.xq_a_token}`);
+  if (config.xq_r_token) parts.push(`xq_r_token=${config.xq_r_token}`);
+  if (config.device_id) parts.push(`device_id=${config.device_id}`);
+  return parts.join("; ");
+}
+
+async function fetchXueqiuApi(path, params = {}, config) {
+  const base = "https://stock.xueqiu.com";
+  const url = new URL(path, base);
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+  });
+
+  console.log("请求雪球API:", url.toString());
+  console.log("使用的token:", {
+    xq_a_token: config.xq_a_token ? "有" : "无",
+    xq_r_token: config.xq_r_token ? "有" : "无",
+    device_id: config.device_id ? "有" : "无"
+  });
+
+  try {
+    const resp = await fetch(url.toString(), {
+      headers: {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+        "Referer": "https://xueqiu.com/",
+        "Sec-Ch-Ua": '"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"',
+        "Sec-Ch-Ua-Mobile": "?0",
+        "Sec-Ch-Ua-Platform": '"macOS"',
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "same-site",
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Cookie": buildXueqiuCookie(config),
+      },
+      credentials: "include",
+    });
+
+    console.log("雪球API响应状态:", resp.status);
+
+    if (resp.status === 401) {
+      throw new Error('Token expired - please refresh login');
+    }
+    if (!resp.ok) {
+      const text = await resp.text();
+      console.error("雪球API错误详情:", text);
+      throw new Error(`Xueqiu fetch failed: ${resp.status} ${text}`);
+    }
+    return resp.json();
+  } catch (error) {
+    console.error(`雪球API调用失败 for ${path}:`, error);
+    throw error;
+  }
+}
+
+function buildPrompt(symbol, name, data) {
+  const { realtime, detail, financial, shareholders, bonus, industry, capitalFlow } = data;
+
+  // 提取实时数据
+  const realtimeQuote = safeGet(realtime, 'data.0', {});
+  const currentPrice = safeGet(realtimeQuote, 'current', 'N/A');
+  const changePercent = safeGet(realtimeQuote, 'percent', 'N/A');
+  const volume = safeGet(realtimeQuote, 'volume', 'N/A');
+  const amount = safeGet(realtimeQuote, 'amount', 'N/A');
+
+  // 提取详细数据
+  const detailQuote = safeGet(detail, 'data.quote', {});
+  const peTtm = safeGet(detailQuote, 'pe_ttm', 'N/A');
+  const pb = safeGet(detailQuote, 'pb', 'N/A');
+  const roe = safeGet(detailQuote, 'roe', 'N/A');
+  const dividendYield = safeGet(detailQuote, 'dividend_yield', 'N/A');
+  const marketCap = safeGet(detailQuote, 'float_market_capital', 'N/A');
+
+  // 提取财务数据 (最新一年)
+  const financialList = safeGet(financial, 'data.list', []);
+  const latestFinancial = financialList[0] || {};
+  const basicEps = safeGet(latestFinancial, 'basic_eps.0', 'N/A'); // EPS值
+  const netProfitGrowth = safeGet(latestFinancial, 'net_profit_growth.0', 'N/A'); // 净利润增长率
+  const avgRoe = safeGet(latestFinancial, 'avg_roe.0', 'N/A'); // ROE
+
+  // 计算PEG比值
+  const peg = (peTtm !== 'N/A' && netProfitGrowth !== 'N/A' && netProfitGrowth > 0) ?
+    (peTtm / netProfitGrowth).toFixed(2) : 'N/A';
+
+  // 提取股东数据
+  const shareholdersList = safeGet(shareholders, 'data.items', []);
+  const topShareholder = shareholdersList[0] || {};
+  const topHolderName = safeGet(topShareholder, 'name', 'N/A');
+  const topHolderRatio = safeGet(topShareholder, 'held_ratio', 'N/A');
+
+  // 提取分红数据
+  const bonusList = safeGet(bonus, 'data.items', []);
+  const latestBonus = bonusList[0] || {};
+  const dividendPerShare = safeGet(latestBonus, 'dividend_per_share', 'N/A');
+
+  // 提取行业数据
+  const industryData = safeGet(industry, 'data', {});
+  const industryName = safeGet(industryData, 'industry_name', 'N/A');
+
+  return `请基于价值投资理念对股票 ${name}(${symbol}) 进行深入分析：
+
+【基本信息】
+- 当前价格: ${currentPrice}元
+- 涨跌幅: ${changePercent}%
+- 成交量: ${volume}
+- 成交额: ${amount}元
+
+【估值指标】
+- PE(TTM): ${peTtm}
+- PB: ${pb}
+- PEG比值: ${peg}
+- 总市值: ${marketCap}元
+
+【盈利能力】
+- ROE: ${roe}%
+- 平均ROE: ${avgRoe}%
+- 每股收益(EPS): ${basicEps}元
+- 净利润增长率: ${netProfitGrowth}%
+
+【股东结构】
+- 第一大股东: ${topHolderName} (${topHolderRatio}%)
+- 分红情况: 每股分红 ${dividendPerShare}元
+- 股息率: ${dividendYield}%
+
+【行业信息】
+- 所属行业: ${industryName}
+
+请从价值投资角度进行全面分析：
+1. 估值合理性：当前PE/PB水平是否合理？是否存在低估机会？
+2. 盈利质量：ROE水平和净利润增长是否可持续？
+3. 股东结构：大股东背景和持股比例分析
+4. 分红价值：股息率和分红稳定性评估
+5. 投资建议：基于价值投资原则，给出明确的买卖建议和理由
+
+请提供具体的数据支撑和逻辑推理。`;
+}
+
+async function callOpenAI(prompt, model, apiKey, apiBaseUrl) {
+  if (!apiKey) {
+    throw new Error('API key not configured. Please set your OpenAI API key in the extension options.');
+  }
+
+  console.log(`调用AI模型: ${model} at ${apiBaseUrl}`);
+
+  const response = await fetch(`${apiBaseUrl}/chat/completions`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        {
+          role: "system",
+          content: "你是一个专业股票分析师，擅长价值投资分析。请基于提供的数据给出客观、理性的投资建议。"
+        },
+        { role: "user", content: prompt }
+      ],
+      max_tokens: 1500,
+      temperature: 0.7,
+    }),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text();
+    console.error('AI API error:', response.status, errorText);
+    throw new Error(`AI API error: ${response.status} ${errorText}`);
+  }
+
+  const body = await response.json();
+  const output = body.choices?.[0]?.message?.content;
+
+  if (!output) {
+    throw new Error("AI returned no content");
+  }
+
+  console.log('AI分析完成，长度:', output.length);
+  return output.trim();
+}
+
+async function fetchStockData(symbol, config) {
+  const client = new XueqiuAPIClient({
+    xq_a_token: config.xq_a_token,
+    xq_r_token: config.xq_r_token,
+    device_id: config.device_id
+  });
+
+  const data = await client.getAnalysisData(symbol);
+
+  // 提取股票名称
+  const name = safeGet(data.realtime, 'data.0.name') ||
+               safeGet(data.detail, 'data.quote.name', symbol);
+
+  return {
+    symbol,
+    name,
+    data // 返回完整的数据包
+  };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "refreshTokens") {
+    (async () => {
+      try {
+        const tokens = await getXueqiuTokensFromCookies();
+        sendResponse({ tokens });
+      } catch (error) {
+        sendResponse({ error: error.message });
+      }
+    })();
+    return true;
+  }
+
+  if (message?.type !== "getStockAnalysis") return;
+
+  (async () => {
+    try {
+      const { symbol, forceRefresh = false } = message;
+      const config = await getConfig();
+      const cacheKey = cacheKeyForSymbol(symbol);
+
+      if (!forceRefresh) {
+        const cached = await readCache(symbol);
+        if (cached) {
+          sendResponse({ ok: true, data: cached });
+          return;
+        }
+      }
+
+      const data = await fetchStockData(symbol, config);
+      const prompt = buildPrompt(symbol, data.name, data);
+      const analysis = await callOpenAI(prompt, config.prefer_model, config.openai_api_key, config.api_base_url);
+
+      const result = {
+        fetchedAt: Date.now(),
+        symbol,
+        name: data.name,
+        analysis,
+        rawData: data,
+      };
+      await writeCache(symbol, result, config.cacheTtlMs);
+
+      sendResponse({ ok: true, data: result });
+    } catch (error) {
+      sendResponse({ ok: false, error: error.message });
+    }
+  })();
+
+  return true;
+});
+
+// 预留多股分析接口
+async function analyzeMultipleStocks(symbols, config) {
+  // TODO: 后期实现多股同时分析
+  return symbols.map(symbol => analyzeSingleStock(symbol, config));
+}
+
+// 预留导出接口
+function exportAnalysis(analysis, format = 'text') {
+  // TODO: 支持PDF/Excel导出
+  return analysis;
+}
+
+// 预留历史对比接口
+async function compareHistorical(symbol, periods) {
+  // TODO: 历史数据对比
+  return {};
+}
+
+// 辅助函数：单股分析（重构现有逻辑）
+async function analyzeSingleStock(symbol, config) {
+  const data = await fetchStockData(symbol, config);
+  const prompt = buildPrompt(symbol, data.name, data);
+  const analysis = await callOpenAI(prompt, config.prefer_model, config.openai_api_key, config.api_base_url);
+  return {
+    symbol,
+    name: data.name,
+    analysis,
+    rawData: data,
+  };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "refreshTokens") {
+    (async () => {
+      try {
+        const tokens = await getXueqiuTokensFromCookies();
+        sendResponse({ tokens });
+      } catch (error) {
+        sendResponse({ error: error.message });
+      }
+    })();
+    return true;
+  }
+
+  if (message?.type !== "getStockAnalysis") return;
+
+  (async () => {
+    try {
+      const { symbol, forceRefresh = false } = message;
+      const config = await getConfig();
+      const cacheKey = cacheKeyForSymbol(symbol);
+
+      if (!forceRefresh) {
+        const cached = await readCache(symbol);
+        if (cached) {
+          console.log(`使用缓存数据 for ${symbol}`);
+          sendResponse({ ok: true, data: cached });
+          return;
+        }
+      }
+
+      console.log(`开始分析股票 ${symbol}`);
+      const result = await analyzeSingleStock(symbol, config);
+
+      const responseData = {
+        fetchedAt: Date.now(),
+        symbol,
+        name: result.name,
+        analysis: result.analysis,
+        rawData: result.rawData,
+      };
+
+      await writeCache(symbol, responseData, config.cacheTtlMs);
+      console.log(`分析完成 for ${symbol}`);
+
+      sendResponse({ ok: true, data: responseData });
+    } catch (error) {
+      console.error(`分析失败 for ${message.symbol}:`, error);
+      sendResponse({ ok: false, error: error.message });
+    }
+  })();
+
+  return true;
+});
